@@ -1,0 +1,299 @@
+---
+title: "People permanence: all statistics, tables and figures"
+date: today
+format:
+  html:
+    embed-resources: true
+    toc: true
+    code-fold: true
+    fig-width: 5
+    fig-height: 4
+    df-print: kable
+execute:
+  warning: false
+  message: false
+---
+```{r setup}
+library(dplyr); library(tidyr); library(ggplot2); library(lme4); library(knitr)
+
+PUB <- "data/pub.xlsx"  # trial-level data, Experiments 1-4, sensory and movement controls
+CTL <- "data/ctl.xlsx"  # combined control (Block 1 = Test1Data, Block 2 = Test2Data)
+rd <- function(file, tab) suppressMessages(readxl::read_excel(file, tab))
+num <- function(x) { x <- as.character(x); v <- suppressWarnings(as.numeric(sub("%", "", x)))
+  ifelse(grepl("%", x), v / 100, v) }
+trials <- function(id, tab, ...) rd(id, tab) %>%
+  rename(dog = `Dog Name`, trial = `Trial #`, correct = `Correct?`, ...) %>%
+  filter(!is.na(dog)) %>% mutate(correct = suppressWarnings(as.integer(as.character(correct))))
+
+e1  <- trials(PUB, "Exp1_ID_TrialbyTrial")
+e2  <- trials(PUB, "Exp2_ID_TrialbyTrial") %>% group_by(dog) %>% filter(n() == 12) %>% ungroup()
+e3  <- trials(PUB, "Exp3_ID_TrialbyTrial")
+e4  <- trials(PUB, "Exp4_ID_TrialbyTrial", session = `ABA Session # (1=A, 2=B, 3=A)`) %>%
+  filter(dog != "Wally2") %>% # not in the Exp 4 sample
+  group_by(dog, session) %>% filter(n() == 12) %>% ungroup()
+mov <- trials(PUB, "Movement_Control")
+cc1 <- trials(CTL, "Test1Data")
+cc2 <- trials(CTL, "Test2Data") %>%
+  mutate(type = ifelse(trial %in% c(2, 4, 5, 8, 11, 12), "stay", "move"))
+sens <- na.omit(num(rd(PUB, "Odor_Control_Summary")$`Odor Score (%)`)) / 100
+
+#statistics
+f2 <- function(x) sprintf("%.2f", x)
+fp <- function(p) if (p < .001) "p < .001" else sprintf("p = %s", sub("^0", "", sprintf("%.3f", p)))
+grp <- function(d) {                       # all group-level statistics for one condition
+  d <- filter(d, !is.na(correct))
+  ind <- d %>% group_by(dog) %>% summarise(k = sum(correct), n = n(), p = k / n, .groups = "drop") %>%
+    mutate(binom_p = mapply(function(k, n) binom.test(k, n)$p.value, k, n), sig = binom_p < .05 & p > .5)
+  tt <- t.test(ind$p, mu = .5)
+  m0 <- glmer(correct ~ 1 + (1 | dog), d, binomial); m1 <- update(m0, . ~ . + scale(trial))
+  cf <- summary(m0)$coefficients; lr <- anova(m0, m1)
+  rg <- lm(pc ~ trial, d %>% group_by(trial) %>% summarise(pc = 100 * mean(correct)))
+  list(ind = ind, N = nrow(ind), trials = nrow(d), M = 100 * mean(ind$p), SD = 100 * sd(ind$p),
+       mn = mean(ind$n), sdn = sd(ind$n),
+       t = sprintf("t(%d) = %s, %s", tt$parameter, f2(tt$statistic), fp(tt$p.value)),
+       glmm = sprintf("b = %s, SE = %s, z = %s, %s", f2(cf[1]), f2(cf[2]), f2(cf[3]), fp(cf[4])),
+       trial = sprintf("χ²(1) = %s, %s", f2(lr$Chisq[2]), fp(lr$`Pr(>Chisq)`[2])),
+       reg = sprintf("R² = %.3f, %s", summary(rg)$r.squared, fp(coef(summary(rg))[2, 4])),
+       nsig = sum(ind$sig), tp = tt$p.value, gp = cf[4])
+}
+say <- function(s) sprintf("M = %.1f%% (SD = %.2f); %s; GLMM %s; trial number %s; %d of %d subjects individually above chance.",
+                           s$M, s$SD, s$t, s$glmm, s$trial, s$nsig, s$N)
+
+#figures
+theme_set(theme_classic(base_size = 11))
+dir.create("figures", showWarnings = FALSE)
+sv <- function(p, name, width = 5, height = 4) {  # save each figure as 300-dpi PNG and vector PDF
+  for (ext in c("png", "pdf")) ggsave(file.path("figures", paste0(name, ".", ext)), p, width = width, height = height, dpi = 300)
+  p
+}
+chance <- geom_hline(yintercept = 50, linetype = "dashed", colour = "grey40")
+box <- function(dat, x, ylab = "% correct", jit = .08) {  # boxplot of individual proportions + points
+  ggplot(dat, aes({{ x }}, 100 * p)) + chance +
+    geom_boxplot(width = .45, outlier.shape = NA, fill = "grey90") +
+    geom_point(position = position_jitter(width = jit, height = 0, seed = 1), size = 1.6, alpha = .7) +
+    scale_y_continuous(ylab, limits = c(0, 101), breaks = seq(0, 100, 25)) + labs(x = NULL)
+}
+star <- function(p) ifelse(p < .001, "***", ifelse(p < .01, "**", ifelse(p < .05, "*", "")))
+stars <- function(x, p) list(  # significance against chance, printed above each box
+  geom_text(data = data.frame(x = factor(x, x), lab = star(p)), aes(x, 106, label = lab), inherit.aes = FALSE, size = 5),
+  scale_y_continuous("% correct", limits = c(0, 110), breaks = seq(0, 100, 25)))
+s1 <- grp(e1); s2 <- grp(e2); s3 <- grp(e3); sm <- grp(mov); sc1 <- grp(cc1); sc2 <- grp(cc2)
+s4 <- lapply(1:3, function(i) grp(filter(e4, session == i)))
+```
+
+## Experiment 1 — stranger
+
+**Results:** subjects completed a mean of `r sprintf("%.1f", s1$mn)` trials (SD = `r f2(s1$sdn)`). `r say(s1)`
+Individual scores ranged `r sprintf("%.0f–%.0f%%", 100*min(s1$ind$p), 100*max(s1$ind$p))`.
+Trial regression: `r s1$reg`.
+
+```{r fig2}
+#| fig-cap: "Figure 2. Experiment 1 Invisible Displacement performance (stranger). Boxes show median and interquartile range; points are individual subjects; dashed line is chance."
+#| fig-width: 2.6
+sv(box(s1$ind %>% mutate(x = "Stranger"), x), "Figure2", 2.6, 4)
+```
+
+```{r exp1-failure}
+nc1 <- rd(PUB, "Exp1_ID_TrialbyTrial") %>% count(Outcome = case_when(`Correct?` == "NC" ~ "No choice",
+                                                                      num(`Correct?`) == 1 ~ "Correct", TRUE ~ "Wrong occluder"))
+nc1 %>% mutate(`% of trials` = round(100 * n / sum(n), 1))
+```
+
+## Experiment 2 — owner
+
+**Results:** `r say(s2)` Trial regression: `r s2$reg`.
+
+```{r wsls}
+w <- rd(PUB, "Exp2_Strategies") %>% mutate(across(everything(), num)) %>%
+  filter(!is.na(`% Correct`)) %>% transmute(wsls = 100 * `% WinStay/LoseShift`, pc = 100 * `% Correct`)
+wm <- summary(lm(pc ~ wsls, w))
+```
+
+**Win-stay/lose-shift:** R² = `r f2(wm$r.squared)`, F(1, `r wm$df[2]`) = `r sprintf("%.1f", wm$fstatistic[1])`, `r fp(coef(wm)[2,4])`.
+
+```{r fig3}
+#| fig-cap: "Figure 3. Experiment 2 Invisible Displacement performance (owner). ** p < .01, one-sample t-test against chance."
+#| fig-width: 2.6
+sv(box(s2$ind %>% mutate(x = factor("Owner")), x) + stars("Owner", s2$tp), "Figure3", 2.6, 4)
+```
+
+```{r figS2}
+#| fig-cap: "Supplementary Figure S2. Experiment 2: percent of trials consistent with win-stay/lose-shift versus percent correct."
+sv(ggplot(w, aes(wsls, pc)) + chance + geom_smooth(method = "lm", colour = "black", fill = "grey80") +
+  geom_point(size = 1.8, alpha = .7) + labs(x = "% win-stay/lose-shift", y = "% correct"), "FigureS2")
+```
+
+## Experiment 3 — owner retest
+
+```{r exp3}
+x3 <- rd(PUB, "Exp3_Summary") %>% transmute(num = as.numeric(sub("\\*", "", `Dog #`)),
+        Original = `INVISIBLE Original Score`, Retest = `INVISIBLE Retest Score`)
+pt <- t.test(x3$Retest, x3$Original, paired = TRUE)
+```
+
+**Results:** `r say(s3)` Mean retest score `r sprintf("%.2f", mean(x3$Retest))` (SD = `r f2(sd(x3$Retest))`) did not differ from the original
+(M = `r f2(mean(x3$Original))`, SD = `r f2(sd(x3$Original))`; t(`r pt$parameter`) = `r f2(pt$statistic)`, `r fp(pt$p.value)`).
+
+```{r table1}
+#| tbl-cap: "Supplementary Table S4. Experiment 2 subjects above chance and their retest scores (bold: binomial p < .05)."
+b <- function(k) ifelse(is.na(k), "NA", ifelse(k >= 10, paste0("**", k, "**"), k))
+trials(PUB, "Exp2_ID_TrialbyTrial") %>% group_by(dog) %>% filter(n() == 12) %>%
+  summarise(num = first(`Dog #`), Exp2 = sum(correct)) %>% filter(Exp2 >= 10) %>%
+  left_join(x3, by = "num") %>% transmute(Subject = dog, `Exp 2` = b(Exp2), `Exp 3 retest` = b(Retest))
+```
+
+```{r fig4}
+#| fig-cap: "Figure 4. Original (Experiment 2) and retest (Experiment 3) scores for subjects who scored 10/12 or above. Lines join subjects. *** p < .001, retest against chance (one-sample t-test); original scores were the selection criterion and are not tested."
+x3 %>% pivot_longer(-num, names_to = "Test", values_to = "k") %>%
+  mutate(Test = factor(Test, c("Original", "Retest")), p = k / 12) %>%
+  { sv(box(., Test, jit = 0) + geom_line(aes(group = num), colour = "grey60", alpha = .6) +
+      stars(c("Original", "Retest"), c(1, s3$tp)), "Figure4", 4, 4) }
+```
+
+## Experiment 4 — ABA (owner, novel experimenter, owner)
+
+```{r exp4}
+lab4 <- c("Owner (A1)", "Novel experimenter (B)", "Owner (A2)")
+full <- e4 %>% group_by(dog) %>% filter(n_distinct(session) == 3) %>% ungroup()
+wide <- full %>% group_by(dog, session) %>% summarise(k = sum(correct), .groups = "drop") %>%
+  pivot_wider(names_from = session, values_from = k)
+L <- pivot_longer(wide, -dog, names_to = "s", values_to = "k")
+av <- summary(aov(k ~ factor(s) + Error(factor(dog) / factor(s)), L))[[2]][[1]]
+S <- cov(as.matrix(wide[, -1])); C <- contr.poly(3); V <- t(C) %*% S %*% C
+gg <- sum(diag(V))^2 / (2 * sum(V^2))
+m4 <- glmer(correct ~ factor(session) + (1 | dog), full, binomial)
+a4 <- anova(update(m4, . ~ 1 + (1 | dog)), m4)
+data.frame(Session = lab4, N = sapply(s4, `[[`, "N"),
+           `Mean /12 (SD)` = sapply(s4, function(s) sprintf("%.2f (%.2f)", s$M * .12, s$SD * .12)),
+           `t-test` = sapply(s4, `[[`, "t"), GLMM = sapply(s4, `[[`, "glmm"),
+           `Trial number` = sapply(s4, `[[`, "trial"), check.names = FALSE)
+```
+
+**Session comparison (`r nrow(wide)` subjects with all three sessions):** repeated-measures ANOVA
+F(2, `r av$Df[2]`) = `r f2(av$"F value"[1])`, `r fp(av$"Pr(>F)"[1])` (Greenhouse–Geisser ε = `r f2(gg)`);
+GLMM χ²(2) = `r f2(a4$Chisq[2])`, `r fp(a4$"Pr(>Chisq)"[2])`.
+
+```{r exp4-covariates}
+cov4 <- rd(PUB, "Exp4_Summary") %>% transmute(dog = Name, age = num(Age), train = num(`Outside Training`))
+k4 <- e4 %>% group_by(dog, session) %>% summarise(k = sum(correct), .groups = "drop") %>%
+  mutate(session = factor(lab4[session], lab4)) %>% left_join(cov4, by = "dog")
+cm <- list(`Session only` = k ~ session + (1 | dog), `+ age` = k ~ session + age + (1 | dog),
+           `+ outside training` = k ~ session + train + (1 | dog), `+ age + training` = k ~ session + age + train + (1 | dog))
+cfit <- lapply(cm, function(f) lmer(f, k4, REML = FALSE))
+cl <- anova(cfit[[1]], cfit[[4]])
+cov_tab <- tibble(Model = names(cm), AIC = round(sapply(cfit, AIC), 2))
+```
+
+**Covariates:** age and outside training did not improve the model (χ²(2) = `r f2(cl$Chisq[2])`, `r fp(cl$"Pr(>Chisq)"[2])`);
+the lowest-AIC model (`r cov_tab$AIC[which.min(cov_tab$AIC)]`) was *`r cov_tab$Model[which.min(cov_tab$AIC)]`* (Supplementary Table S3).
+
+```{r table2}
+#| tbl-cap: "Supplementary Table S5. Correct choices out of 12 in each Experiment 4 session (bold: binomial p < .05)."
+e4 %>% group_by(dog, session) %>% summarise(k = sum(correct), .groups = "drop") %>%
+  group_by(dog) %>% mutate(Total = sum(k), `%` = round(100 * Total / (12 * n()), 1)) %>% ungroup() %>%
+  mutate(k = b(k), session = lab4[session]) %>% pivot_wider(names_from = session, values_from = k, values_fill = "—") %>%
+  select(Subject = dog, all_of(lab4), Total, `%`)
+```
+
+## Experiment 5 — controls
+
+```{r sens}
+ts <- t.test(sens, mu = .5)
+```
+
+**Sensory control:** N = `r length(sens)`, M = `r f2(mean(sens))` (SD = `r sprintf("%.3f", sd(sens))`), t(`r ts$parameter`) = `r f2(ts$statistic)`, `r fp(ts$p.value)`.
+
+**Movement control:** `r say(sm)`
+
+**Combined control, Block 1:** `r say(sc1)` Trial regression: `r sc1$reg`.
+
+**Combined control, Block 2:** `r say(sc2)` Trial regression: `r sc2$reg`.
+
+```{r stay-move}
+cc2 %>% group_by(Trial = type) %>% summarise(Correct = sum(correct), N = n(), `%` = round(100 * Correct / N, 1))
+```
+
+```{r figS1}
+#| fig-cap: "Supplementary Figure S1. Trial-by-trial performance in the combined control, Block 1 (A) and Block 2 (B). Bars: % of subjects correct (±SEM); line: linear regression with 95% confidence band."
+#| fig-width: 7
+bind_rows(mutate(cc1, b = "A. Block 1"), mutate(cc2, b = "B. Block 2")) %>%
+  group_by(b, trial) %>% summarise(pc = 100 * mean(correct), se = 100 * sd(correct) / sqrt(n()), .groups = "drop") %>%
+  ggplot(aes(trial, pc)) + chance + geom_col(fill = "grey80", colour = "grey40", width = .7) +
+  geom_errorbar(aes(ymin = pmax(pc - se, 0), ymax = pmin(pc + se, 100)), width = .25) +
+  geom_smooth(method = "lm", colour = "black", linetype = "solid", fill = NA) +
+  geom_smooth(method = "lm", colour = NA, fill = "grey50", alpha = .15) +
+  facet_wrap(~b) + scale_x_continuous("Trial", breaks = 1:12) + scale_y_continuous("% correct", limits = c(0, 101))
+fS1 <- last_plot(); sv(fS1, "FigureS1", 7, 4)
+```
+
+# Supplementary material
+
+## S1. Experiment 1 excluding incomplete sessions
+
+```{r supp-sens}
+s1x <- grp(filter(e1, !dog %in% c("Riley", "Boone")))
+```
+
+Two subjects completed fewer than 12 test trials (7 and 6). Excluding them (N = `r s1x$N`): `r say(s1x)`
+
+## S2. All group-level analyses (Supplementary Table S1)
+
+```{r supp-glmm}
+#| tbl-cap: "Supplementary Table S1. Group performance in every experiment and control: one-sample t-test on subject proportions against 50%, binomial GLMM with a random intercept for subject (intercept tested against 0, i.e. 50%), and the likelihood-ratio test for adding trial number."
+row <- function(lab, s) tibble(Condition = lab, N = s$N, Trials = s$trials, `% correct (SD)` = sprintf("%.1f (%.1f)", s$M, s$SD),
+                               `t-test` = s$t, GLMM = s$glmm, `Trial number` = s$trial, `Above chance (binomial)` = sprintf("%d / %d", s$nsig, s$N))
+bind_rows(row("Exp 1: stranger", s1), row("Exp 1: excluding incomplete sessions", s1x), row("Exp 2: owner", s2),
+          row("Exp 3: owner retest", s3), row("Exp 4: owner (A1)", s4[[1]]), row("Exp 4: novel experimenter (B)", s4[[2]]),
+          row("Exp 4: owner (A2)", s4[[3]]), row("Movement control", sm),
+          row("Combined control, Block 1", sc1), row("Combined control, Block 2", sc2))
+```
+
+The sensory control is reported as a t-test only (N = `r length(sens)`, `r sprintf("t(%d) = %s, %s", ts$parameter, f2(ts$statistic), fp(ts$p.value))`); the sheet holds each subject's total score, not trial-level choices.
+
+## S3. No-choice responses (Supplementary Table S2)
+
+```{r supp-nc}
+#| tbl-cap: "Supplementary Table S2. No-choice responses. In Experiment 1 no-choice trials were excluded and not repeated; from Experiment 2 onward they were repeated. 'Excluded sessions' are sessions that ended under the abort criterion and were not analysed."
+isnc <- function(d) grepl("NC", d$Repeat) | grepl("NC", d$`Correct?`)
+r1 <- rd(PUB, "Exp1_ID_TrialbyTrial"); r2 <- rd(PUB, "Exp2_ID_TrialbyTrial")
+r4 <- rd(PUB, "Exp4_ID_TrialbyTrial") %>% rename(session = `ABA Session # (1=A, 2=B, 3=A)`)
+k4s <- e4 %>% distinct(dog, session) %>% mutate(keep = TRUE)
+r4 <- r4 %>% left_join(k4s, by = c(`Dog Name` = "dog", "session")) %>% mutate(keep = !is.na(keep))
+tibble(Experiment = c("Exp 1", "Exp 2", "Exp 3", "Exp 4", "Movement control", "Combined control"),
+  `In analysed data` = c(sum(isnc(r1)), sum(isnc(r2) & r2$`Dog Name` %in% e2$dog), sum(isnc(rd(PUB, "Exp3_ID_TrialbyTrial"))),
+                         sum(isnc(r4) & r4$keep), sum(isnc(rd(PUB, "Movement_Control"))),
+                         sum(isnc(rd(CTL, "Test1Data"))) + sum(isnc(rd(CTL, "Test2Data")))),
+  `In excluded sessions` = c(0, sum(isnc(r2) & !r2$`Dog Name` %in% e2$dog), 0, sum(isnc(r4) & !r4$keep), 0, 0),
+  `Subjects with ≥1 (analysed)` = c(n_distinct(r1$`Dog Name`[isnc(r1)]), n_distinct(r2$`Dog Name`[isnc(r2) & r2$`Dog Name` %in% e2$dog]),
+                                    0, n_distinct(r4$`Dog Name`[isnc(r4) & r4$keep]), 0, 0))
+```
+
+## S4. Experiment 4 covariates (Supplementary Table S3)
+
+```{r supp-cov}
+#| tbl-cap: "Supplementary Table S3. Linear mixed models of correct choices per session (out of 12), with session as a fixed effect and a random intercept for subject (maximum likelihood)."
+cov_tab
+```
+
+## Figures 5 and 6 (main text)
+
+```{r fig5}
+#| fig-cap: "Figure 5. Experiment 4 performance by session. * p < .05, ** p < .01, *** p < .001, one-sample t-test against chance."
+#| fig-width: 4.5
+sv(bind_rows(lapply(1:3, function(i) mutate(s4[[i]]$ind, s = factor(lab4[i], lab4)))) %>% box(s) +
+     stars(lab4, sapply(s4, `[[`, "tp")), "Figure5", 4.5, 4)
+```
+
+```{r fig6}
+#| fig-cap: "Figure 6. Control performance. Sensory and movement controls: 4 trials per subject; combined control: 12 trials per block. * p < .05 against chance (one-sample t-test for the sensory and movement controls; GLMM, the primary analysis, for the combined control)."
+#| fig-width: 5.5
+sv(bind_rows(tibble(c = "Sensory", p = sens), mutate(sm$ind, c = "Movement"),
+          mutate(sc1$ind, c = "Combined\nBlock 1"), mutate(sc2$ind, c = "Combined\nBlock 2")) %>%
+  mutate(c = factor(c, unique(c))) %>% box(c) +
+  stars(c("Sensory", "Movement", "Combined\nBlock 1", "Combined\nBlock 2"), c(ts$p.value, sm$tp, sc1$gp, sc2$gp)), "Figure6", 5.5, 4)
+```
+
+```{r session}
+#| code-fold: true
+sessionInfo()
+```
